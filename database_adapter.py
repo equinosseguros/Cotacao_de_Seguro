@@ -25,6 +25,7 @@ class DatabaseAdapter:
             db_manager: Instância do DatabaseManager original
         """
         self.db_manager = db_manager
+        self.quotations_collection = None
     
     def save_message(self, phone: str, sender: str, message: str, 
                      message_type: str = "text", timestamp: datetime = None):
@@ -165,8 +166,15 @@ class DatabaseAdapter:
         except Exception as e:
             logger.error(f"Erro ao salvar PDF de cotação: {str(e)}")
 
-    def save_quotation(self, phone: str, client_data: Dict, pdf_path: str,
-                    status: str = "completed", completed_by: str = "bot"):
+    def save_quotation(
+        self,
+        phone: str,
+        client_data: Dict,
+        pdf_path: str,
+        status: str = "completed",
+        completed_by: str = "bot",
+        cotacao_id: str = None
+    ):
         """
         Salva cotação no formato que o PORTAL utiliza
         (collection quotations do MongoDB)
@@ -174,17 +182,32 @@ class DatabaseAdapter:
         try:
             quotation = {
                 "phone": phone,
+                "cotacao_id": str(cotacao_id) if cotacao_id else None,
+                "quotation_number": str(cotacao_id) if cotacao_id else None,
                 "client_data": client_data,
                 "pdf_path": pdf_path,
                 "status": status,
                 "completed_by": completed_by,
                 "created_at": datetime.now(),
-                "completed_at": datetime.now()
+                "completed_at": datetime.now() if status == "completed" else None
             }
 
             # Aqui chamamos o método do DatabaseManager original
-            if hasattr(self.db_manager, "quotations_collection"):
-                self.db_manager.quotations_collection.insert_one(quotation)
+            if self.quotations_collection is None:
+                logger.error(
+                    "Collection quotations não configurada. "
+                    "Cotação não foi salva para %s",
+                    phone
+                )
+                return False
+
+            resultado = self.quotations_collection.insert_one(quotation)
+
+            logger.info(
+                "Cotação salva no MongoDB | phone=%s | id=%s",
+                phone,
+                resultado.inserted_id
+            )
 
             logger.info(f"Cotação registrada para o portal: {phone}")
 

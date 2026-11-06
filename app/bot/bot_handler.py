@@ -317,17 +317,24 @@ class BotHandler:
 
                 try:
                     if self.db_manager:
-                        self.db_manager.save_quotation(
+                        salvou_pendente = self.db_manager.save_quotation(
                             phone=phone,
                             client_data=data,
                             pdf_path=None,
                             status="pdf_pending",
-                            completed_by="bot"
+                            completed_by="bot",
+                            cotacao_id=cotacao_id
                         )
-                        logger.info(
-                            "Cotação %s registrada no portal com status pdf_pending",
-                            cotacao_id
-                        )
+                        if salvou_pendente:
+                            logger.info(
+                                "Cotação %s registrada no portal com status pdf_pending",
+                                cotacao_id
+                            )
+                        else:
+                            logger.error(
+                                "Falha ao registrar cotação pendente %s no MongoDB",
+                                cotacao_id
+                            )
                 except Exception as e:
                     logger.error(
                         "Erro ao salvar cotação PDF pendente no portal: %s",
@@ -393,25 +400,60 @@ class BotHandler:
 
                 try:
                     if self.db_manager:
-                        self.db_manager.save_quotation(
+                        salvou = self.db_manager.save_quotation(
                             phone=phone,
                             client_data=data,
                             pdf_path=pdf_path,
                             status="completed",
-                            completed_by="bot"
+                            completed_by="bot",
+                            cotacao_id=cotacao_id
                         )
-                    logger.info(f"Cotação {cotacao_id} registrada na collection quotations")
+
+                        if not salvou:
+                            logger.error(
+                                "Falha ao registrar cotação %s no MongoDB",
+                                cotacao_id
+                            )
+                        else:
+                            logger.info(
+                                "Cotação %s registrada na collection quotations",
+                                cotacao_id
+                            )
                 except Exception as e:
                     logger.error(f"Erro ao salvar cotação no portal: {str(e)}")
 
-                # Enviar PDF via WhatsApp
+                # Enviar PDF via WhatsApp e verificar retorno do provedor.
+                pdf_enviado = False
                 if self.ultramsg_api and pdf_path:
-                    caption = f"Sua cotação {cotacao_id} foi gerada com sucesso!"
-                    self.ultramsg_api.send_document(phone, pdf_path, caption)
+                    try:
+                        caption = f"Sua cotação {cotacao_id} foi gerada com sucesso!"
+                        resposta_documento = self.ultramsg_api.send_document(
+                            phone, pdf_path, caption
+                        )
+                        if isinstance(resposta_documento, dict):
+                            pdf_enviado = bool(
+                                resposta_documento.get("messageId")
+                                or resposta_documento.get("zaapId")
+                                or resposta_documento.get("sent") is True
+                            )
+                        else:
+                            pdf_enviado = resposta_documento is True
+                    except Exception:
+                        logger.exception(
+                            "Falha ao enviar PDF da cotação %s para %s",
+                            cotacao_id, phone
+                        )
+
+                mensagem_documento = (
+                    "O documento PDF foi aceito para envio pelo WhatsApp."
+                    if pdf_enviado else
+                    "O PDF foi gerado, mas não foi possível confirmar o envio "
+                    "pelo WhatsApp. Nossa equipe poderá encaminhá-lo."
+                )
 
                 success_message = (
                     f"*Cotação #{cotacao_id} concluída com sucesso!*\n\n"
-                    "O documento PDF foi enviado acima.\n\n"
+                    f"{mensagem_documento}\n\n"
                     "*Deseja mais alguma informação?*\n\n"
                     "Digite:\n"
                     "*1* - Fazer nova cotação\n"

@@ -871,19 +871,67 @@ class SwissReAutomation:
 
         return str(codigo)
 
-    def resolver_utilizacao_animal(valor_utilizacao: str, texto_original: str, rules: dict) -> str:
-        """
-        Resolve o código end_tpenq usando swissre_rules.utilizacoesEquinos.
-        O banco deve conter o mapa termo -> código, mesmo quando os códigos se repetem.
-        """
+    def resolver_utilizacao_animal(
+        valor_utilizacao: str,
+        texto_original,
+        rules: dict
+    ) -> str:
 
-        mapa = SwissReAutomation.obter_secao_mapeamento(rules, "utilizacoesEquinos")
+        mapa = SwissReAutomation.obter_secao_mapeamento(
+            rules, "utilizacoesEquinos"
+        )
 
-        return SwissReAutomation.buscar_codigo_por_texto(
-            texto_busca=f"{valor_utilizacao} {texto_original}",
+        utilizacao = str(valor_utilizacao or "").strip()
+
+        if not utilizacao and isinstance(texto_original, dict):
+            utilizacao = str(
+                texto_original.get("utilizacao") or ""
+            ).strip()
+
+        if not utilizacao:
+            logger.warning("Utilização não informada.")
+            return None
+
+        utilizacao_normalizada = (
+            SwissReAutomation.normalizar_texto_busca(utilizacao)
+        )
+
+        # Primeiro: buscar correspondência exata
+        for termo, configuracao in mapa.items():
+
+            if (
+                SwissReAutomation.normalizar_texto_busca(termo)
+                == utilizacao_normalizada
+            ):
+                if isinstance(configuracao, dict):
+                    codigo = (
+                        configuracao.get("codigo")
+                        or configuracao.get("valor")
+                    )
+                else:
+                    codigo = configuracao
+
+                if codigo is not None and str(codigo).strip():
+                    logger.info(
+                        "Utilização exata identificada: %s -> %s",
+                        utilizacao, codigo
+                    )
+                    return str(codigo)
+
+        # Segundo: buscar termos semelhantes apenas
+        # dentro do campo utilização
+        codigo = SwissReAutomation.buscar_codigo_por_texto(
+            texto_busca=utilizacao,
             mapa=mapa,
             nome_mapa="utilizacoesEquinos"
         )
+
+        logger.info(
+            "Utilização identificada: %s -> %s",
+            utilizacao, codigo
+        )
+
+        return codigo
 
     def resolver_raca_animal(valor_raca: str, texto_original: str, rules: dict) -> str:
         """
