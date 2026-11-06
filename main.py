@@ -23,15 +23,22 @@ import requests
 import urllib.parse
 import uuid
 import hashlib
+import binascii
+import io
+from flask import send_file
+from dotenv import load_dotenv
+load_dotenv()
+from app.bot.pdf_storage import pdf_collection
 from datetime import timedelta, datetime
 from flask import Flask, request, jsonify, session, redirect, url_for, send_from_directory
 from flask_cors import CORS
-from dotenv import load_dotenv
-
+from datetime import timezone
+from zoneinfo import ZoneInfo
 from database_manager import db_manager
 from database_adapter import DatabaseAdapter
 
 from app.bot.bot_handler import BotHandler
+from app.bot.conversation_flow import conversation_flow, ConversationState
 from ultramsg_adapter import UltraMsgAdapter
 from app.integrations.ultramsg_api import ultramsg_api
 from app.integrations.zapi_api import ZApiAPI
@@ -40,8 +47,9 @@ from app.bot.faq_knowledge import FAQ_TOPICS
 from app.bot.swissre_rules_repository import (get_active_rules,save_active_rules,seed_rules_if_needed)
 from app.bot.faq_repository import (list_faq_topics,create_faq_topic,update_faq_topic,deactivate_faq_topic)
 from app.bot.bot_schedule_repository import (get_bot_schedule,save_bot_schedule,seed_bot_schedule_if_needed,is_bot_active_now)
+from app.bot.portal_reporting import build_portal_reporting
 # Carregar variáveis de ambiente
-load_dotenv()
+
 
 # Configurar logging
 logging.basicConfig(level=logging.INFO)
@@ -72,7 +80,57 @@ agents_collection = None
 quotations_collection = None
 messages_collection = None
 
-# Criar adaptadores
+# ==========================================
+# MODO DE ATENDIMENTO: BOT / HUMANO
+# Persistido por telefone, separado do historico de eventos.
+# ==========================================
+def _validar_telefone_atendimento(phone):
+    phone = str(phone or '')
+    if not re.fullmatch(r'\d{10,15}', phone):
+        raise ValueError('Telefone deve conter de 10 a 15 digitos')
+    return phone
+
+
+def get_attendance_mode(phone):
+    phone = _validar_telefone_atendimento(phone)
+    if not mongodb_connected or db is None:
+        # Falha segura: nunca responder automaticamente sem poder conferir
+        # se a conversa foi assumida por uma pessoa.
+        raise RuntimeError('MongoDB indisponivel para verificar modo de atendimento')
+    doc = db.attendance_modes.find_one({'_id': phone}, {'mode': 1})
+    return 'human' if doc and doc.get('mode') == 'human' else 'bot'
+
+
+class BotGuardedWhatsAppAdapter:
+    """O bot so envia mensagem/documento se o modo ainda for BOT.
+
+    O portal utiliza o whatsapp_adapter original para envio manual humano.
+    """
+    def __init__(self, provider):
+        self.provider = provider
+
+    def _is_allowed(self, phone):
+        try:
+            mode = get_attendance_mode(phone)
+            if mode == 'human':
+                logger.info('Envio automatico bloqueado (modo humano) para %s', phone)
+                return False
+            return True
+        except Exception:
+            logger.exception('Envio automatico bloqueado: nao foi possivel verificar modo %s', phone)
+            return False
+
+    def send_message(self, phone, message):
+        if not self._is_allowed(phone):
+            return False
+        return self.provider.send_message(phone, message)
+
+    def send_document(self, phone, file_path, caption=''):
+        if not self._is_allowed(phone):
+            return False
+        return self.provider.send_document(phone, file_path, caption)
+
+
 # Criar adaptadores
 db_adapter = DatabaseAdapter(db_manager)
 
@@ -88,7 +146,7 @@ else:
 # Usar adaptadores
 bot_handler = BotHandler(
     db_manager=db_adapter,
-    ultramsg_api=whatsapp_adapter,
+    ultramsg_api=BotGuardedWhatsAppAdapter(whatsapp_adapter),
     swissre_automation=SwissReAutomation()
 )
 
@@ -96,6 +154,37 @@ bot_handler = BotHandler(
 # =========================================================================
 # FUNÇÕES AUXILIARES
 # =========================================================================
+
+@app.get('/api/quotations/<cotacao_id>/pdf')
+def api_quotation_pdf(cotacao_id):
+    if 'agent_email' not in session:
+        return jsonify({'error': 'Não autenticado'}), 401
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', cotacao_id):
+        return jsonify({'error': 'Identificador inválido'}), 400
+    if not mongodb_connected:
+        return jsonify({'error': 'MongoDB indisponível'}), 503
+    try:
+        doc = pdf_collection.find_one(
+            {'cotacao_id': cotacao_id},
+            {'filename': 1, 'pdf_base64': 1}
+        )
+        if not doc:
+            return jsonify({'error': 'PDF não encontrado'}), 404
+        raw = base64.b64decode(doc['pdf_base64'], validate=True)
+        filename = str(doc.get('filename') or f'Cotacao_{cotacao_id}.pdf')
+        return send_file(
+            io.BytesIO(raw),
+            mimetype='application/pdf',
+            download_name=filename,
+            as_attachment=False
+        )
+    except (ValueError, binascii.Error, KeyError):
+        logger.exception('PDF corrompido: %s', cotacao_id)
+        return jsonify({'error': 'PDF indisponível'}), 500
+    except Exception:
+        logger.exception('Erro ao recuperar PDF: %s', cotacao_id)
+        return jsonify({'error': 'Erro ao consultar PDF'}), 500
+
 @app.route("/api/bot/schedule", methods=["GET"])
 def api_get_bot_schedule():
     if "agent_email" not in session:
@@ -182,12 +271,15 @@ def gerar_cotacao_id():
     return f"{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
 
 
-def send_whatsapp_message(phone, message):
+def send_whatsapp_message(phone, message, *, automated=False):
     """
     Envia mensagem pelo provider configurado.
     Suporta UltraMsg ou Z-API.
     """
     try:
+        if automated and get_attendance_mode(phone) == 'human':
+            logger.info('Aviso automatico bloqueado em modo humano para %s', phone)
+            return False
         if WHATSAPP_PROVIDER == "zapi":
             whatsapp_adapter.send_message(phone, message)
             return True
@@ -257,6 +349,8 @@ def init_mongodb():
         agents_collection = db.agents
         quotations_collection = db.quotations
         messages_collection = db.messages
+
+        db_adapter.quotations_collection = quotations_collection
 
         mongodb_connected = True
         logger.info("MongoDB conectado com sucesso")
@@ -606,111 +700,138 @@ def api_me():
 
 @app.route('/api/stats', methods=['GET'])
 def api_stats():
-    """Estatísticas do dashboard"""
     if 'agent_email' not in session:
-        return jsonify({"error": "Não autenticado"}), 401
-
-    stats = {
-        "total_clients": 0,
-        "bot_handled": 0,
-        "human_handled": 0,
-        "human_needed": 0,
-        "quotations_completed": 0,
-        "quotations_by_bot": 0,
-        "quotations_by_human": 0,
-        "quotations_failed": 0,
-        "today_conversations": 0
-    }
-
-    if mongodb_connected:
-        try:
-            stats = {
-                "total_clients": clients_collection.count_documents({}),
-                "bot_handled": conversations_collection.count_documents({"message_type": "bot", "needs_human": False}),
-                "human_handled": conversations_collection.count_documents({"message_type": "human"}),
-                "human_needed": conversations_collection.count_documents({"needs_human": True}),
-                "quotations_completed": quotations_collection.count_documents({"status": "completed"}),
-                "quotations_by_bot": quotations_collection.count_documents({"completed_by": "bot"}),
-                "quotations_by_human": quotations_collection.count_documents({"completed_by": "human"}),
-                "quotations_failed": quotations_collection.count_documents({"status": "failed"}),
-                "today_conversations": conversations_collection.count_documents({
-                    "date": datetime.utcnow().strftime('%Y-%m-%d')
-                })
-            }
-        except Exception as e:
-            logger.error(f"Erro ao buscar stats: {str(e)}")
-
-    return jsonify(stats)
+        return jsonify({'error': 'Não autenticado'}), 401
+    if not mongodb_connected:
+        return jsonify({'error': 'MongoDB indisponível'}), 503
+    try:
+        return jsonify(build_portal_reporting(db)['stats'])
+    except Exception:
+        logger.exception('Falha ao calcular indicadores')
+        return jsonify({'error': 'Falha ao calcular indicadores'}), 500
 
 
 @app.route('/api/conversations', methods=['GET'])
 def api_conversations():
-    """Lista de conversas"""
     if 'agent_email' not in session:
-        return jsonify({"error": "Não autenticado"}), 401
-
+        return jsonify({'error': 'Não autenticado'}), 401
     if not mongodb_connected:
-        return jsonify([])
+        return jsonify({'error': 'MongoDB indisponível'}), 503
+    try:
+        return jsonify(build_portal_reporting(db)['conversations'])
+    except Exception:
+        logger.exception('Falha ao buscar conversas')
+        return jsonify({'error': 'Falha ao buscar conversas'}), 500
+
+@app.route('/api/conversations/<phone>/mode', methods=['GET', 'PUT'])
+def api_conversation_mode(phone):
+    """Alternar atendimento Bot/Humano com persistencia no MongoDB."""
+    if 'agent_email' not in session:
+        return jsonify({'error': 'Nao autenticado'}), 401
+    if not mongodb_connected:
+        return jsonify({'error': 'MongoDB indisponivel'}), 503
 
     try:
-        pipeline = [
-            {"$group": {
-                "_id": "$phone_number",
-                "last_message": {"$last": "$message"},
-                "last_timestamp": {"$last": "$timestamp"},
-                "message_count": {"$sum": 1}
+        phone = _validar_telefone_atendimento(phone)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+
+    try:
+        if request.method == 'GET':
+            return jsonify({'phone': phone, 'mode': get_attendance_mode(phone)})
+
+        # Rejeita alteracoes cross-origin mesmo com CORS habilitado globalmente.
+        origin = request.headers.get('Origin', '')
+        if origin and urllib.parse.urlparse(origin).netloc != request.host:
+            return jsonify({'error': 'Origem nao permitida'}), 403
+        data = request.get_json(silent=True) or {}
+        mode = data.get('mode')
+        if mode not in ('bot', 'human'):
+            return jsonify({'error': "Informe mode='bot' ou mode='human'"}), 400
+
+        now = datetime.now(timezone.utc)
+        # O identificador unico e o telefone: nao duplica status por mensagem.
+        db.attendance_modes.update_one(
+            {'_id': phone},
+            {'$set': {
+                'mode': mode,
+                'updated_at': now,
+                'updated_by': session['agent_email']
             }},
-            {"$sort": {"last_timestamp": -1}}
-        ]
+            upsert=True
+        )
 
-        conversations_summary = list(messages_collection.aggregate(pipeline))
+        # Alinha o estado de memoria do processo atual. A regra decisiva
+        # continua sendo o modo persistido no MongoDB.
+        try:
+            if mode == 'human':
+                conversation_flow.set_conversation_state(phone, ConversationState.ATENDENTE_ATIVO)
+            else:
+                # Retoma pelo menu inicial; historico e PDFs ficam intactos.
+                conversation_flow.reset_conversation(phone)
+        except Exception:
+            logger.exception('Nao foi possivel sincronizar o estado em memoria de %s', phone)
 
-        result = []
-        for conv in conversations_summary:
-            phone = conv.get("_id", "")
-            last_ts = conv.get("last_timestamp")
-            if last_ts:
-                last_ts = (last_ts - timedelta(hours=3)).isoformat()
-
-            conversation_status = conversations_collection.find_one(
-                {
-                    "$or": [
-                        {"phone_number": phone},
-                        {"phone": phone}
-                    ]
-                },
-                sort=[("updated_at", -1), ("timestamp", -1)]
-            )
-
-            needs_human = bool(conversation_status.get("needs_human")) if conversation_status else False
-
-            result.append({
-                "phone": phone,
-                "phone_display": format_phone_display(phone),
-                "last_message": conv.get("last_message", ""),
-                "last_timestamp": last_ts,
-                "message_count": conv.get("message_count", 0),
-                "needs_human": needs_human,
-                "has_human_response": conv.get("has_human_response", False)
-            })
-
-        return jsonify(result)
-
-    except Exception as e:
-        logger.error(f"Erro: {str(e)}")
-        return jsonify([])
+        logger.info('Modo de atendimento %s -> %s (por %s)', phone, mode, session['agent_email'])
+        return jsonify({
+            'success': True,
+            'phone': phone,
+            'mode': mode,
+            'updated_at': now.isoformat(),
+        })
+    except Exception:
+        logger.exception('Falha ao consultar/alterar modo de atendimento %s', phone)
+        return jsonify({'error': 'Falha ao atualizar modo de atendimento'}), 500
 
 
 @app.route('/api/conversations/<phone>', methods=['GET'])
 def api_conversation_detail(phone):
-    """Detalhes de uma conversa"""
+
     if 'agent_email' not in session:
         return jsonify({"error": "Não autenticado"}), 401
 
     if not mongodb_connected:
-        return jsonify({"messages": [], "client_data": None})
+        return jsonify({"error": "MongoDB indisponível"}), 503
 
     try:
+        files = []
+
+        for q in quotations_collection.find(
+            {'phone': phone},
+            {
+                'quotation_number': 1,
+                'cotacao_id': 1,
+                'pdf_path': 1
+            }
+        ):
+            cotacao_id = q.get('quotation_number') or q.get('cotacao_id')
+
+            if not cotacao_id:
+                match = re.search(
+                    r'Cotacao_([A-Za-z0-9_-]+)\.pdf',
+                    str(q.get('pdf_path') or '')
+                )
+                cotacao_id = match.group(1) if match else None
+
+            if not cotacao_id:
+                continue
+
+            doc = pdf_collection.find_one(
+                {'cotacao_id': str(cotacao_id)},
+                {'filename': 1}
+            )
+
+            if doc:
+                files.append({
+                    'filename': doc.get(
+                        'filename',
+                        f'Cotacao_{cotacao_id}.pdf'
+                    ),
+                    'cotacao_id': str(cotacao_id),
+                    'mime_type': 'application/pdf',
+                    'url': f'/api/quotations/{cotacao_id}/pdf'
+                })
+
         messages = list(
             messages_collection.find({"phone_number": phone}).sort("timestamp", 1)
         )
@@ -719,13 +840,49 @@ def api_conversation_detail(phone):
         for msg in messages:
             ts = msg.get("timestamp")
             if ts:
-                ts = (ts - timedelta(hours=3)).isoformat()
+                ts = (ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts)
+                ts = ts.astimezone(ZoneInfo('America/Sao_Paulo')).isoformat()
 
             messages_list.append({
-                "sender": msg.get("sender", ""),
-                "message": msg.get("message", ""),
-                "timestamp": ts
+                'sender': msg.get('sender', ''),
+                'message': msg.get('message', ''),
+                'timestamp': ts,
+                'message_type': msg.get('message_type', 'text'),
+                'attachment': msg.get('attachment')
             })
+
+        # Fallback seguro para PDFs historicos/sem vinculo em `quotations`.
+        # Um anexo so entra na conversa quando ha mensagem real de conclusao
+        # enviada pelo BOT para este telefone E PDF com o mesmo numero no MongoDB.
+        # Nao cria registros ou altera indicadores do dashboard.
+        padrao_cotacao_concluida = re.compile(
+            r"\bCota(?:ç|c)(?:ã|a)o\s*#\s*(\d{5,30})\s+conclu(?:í|i)da\s+com\s+sucesso\b",
+            re.IGNORECASE
+        )
+        ids_comprovados = set()
+        for mensagem in messages:
+            if mensagem.get('sender') == 'bot':
+                ids_comprovados.update(
+                    padrao_cotacao_concluida.findall(str(mensagem.get('message') or ''))
+                )
+
+        ids_ja_listados = {str(arquivo.get('cotacao_id')) for arquivo in files}
+        ids_pendentes = sorted(ids_comprovados - ids_ja_listados)
+        if ids_pendentes:
+            for documento in pdf_collection.find(
+                {'cotacao_id': {'$in': ids_pendentes}},
+                {'cotacao_id': 1, 'filename': 1}
+            ):
+                numero = str(documento.get('cotacao_id') or '')
+                if numero in ids_ja_listados or numero not in ids_comprovados:
+                    continue
+                files.append({
+                    'filename': documento.get('filename') or f'Cotacao_{numero}.pdf',
+                    'cotacao_id': numero,
+                    'mime_type': 'application/pdf',
+                    'url': f'/api/quotations/{numero}/pdf'
+                })
+                ids_ja_listados.add(numero)
 
         client_data = clients_collection.find_one({"phone": phone})
         client_info = None
@@ -735,13 +892,15 @@ def api_conversation_detail(phone):
         return jsonify({
             "phone": phone,
             "phone_display": format_phone_display(phone),
+            "attendance_mode": get_attendance_mode(phone),
             "messages": messages_list,
-            "client_data": client_info
+            "client_data": client_info,
+            "files": files
         })
 
-    except Exception as e:
-        logger.error(f"Erro: {str(e)}")
-        return jsonify({"messages": [], "client_data": None})
+    except Exception:
+        logger.exception("Erro ao consultar detalhes da conversa %s", phone)
+        return jsonify({"error": "Erro ao consultar conversa"}), 500
 
 
 @app.route('/api/conversations/<phone>/send', methods=['POST'])
@@ -1029,8 +1188,21 @@ def webhook_ultramsg():
 
         logger.info(f"Mensagem de {phone}: {message[:100]}...")
 
-        # Salvar mensagem do usuário
+        # Salvar mensagem do usuário no portal mesmo com atendimento humano.
         save_message_mongo(phone, "user", message)
+
+        # Assumido pelo portal: nenhuma resposta automatica (nem fora do horario).
+        # O retorno 200 confirma recebimento do webhook sem acionar o BotHandler.
+        if get_attendance_mode(phone) == 'human':
+            logger.info('Webhook recebido em modo HUMANO, bot ignorado: %s', phone)
+            return jsonify({
+                'status': 'human_mode',
+                'state': 'atendente_ativo',
+                'should_reply': False
+            }), 200
+
+        if conversation_flow.get_conversation_state(phone) == ConversationState.ATENDENTE_ATIVO:
+            conversation_flow.reset_conversation(phone)
 
         # Verificar se o bot está dentro do horário de atuação
         bot_active, schedule_info = is_bot_active_now()
@@ -1058,7 +1230,7 @@ def webhook_ultramsg():
             )
 
             if should_send_auto_message:
-                send_whatsapp_message(phone, inactive_message)
+                send_whatsapp_message(phone, inactive_message, automated=True)
                 save_message_mongo(phone, "bot", inactive_message)
 
             return jsonify({
@@ -1071,10 +1243,22 @@ def webhook_ultramsg():
         # Processar com bot handler
         result = bot_handler.process_message(phone, message)
 
+        if (
+            isinstance(result, dict)
+            and result.get("state") == "aguardando_atendente"
+        ):
+            save_conversation_to_db(
+                phone=phone,
+                message=message,
+                response=result.get("response", ""),
+                message_type="bot",
+                needs_human=True
+            )
         logger.info(f"result: {result}")
 
         # Salvar resposta do bot
-        if isinstance(result, dict) and "response" in result:
+        if (isinstance(result, dict) and "response" in result
+                and get_attendance_mode(phone) != 'human'):
             save_message_mongo(phone, "bot", result["response"])
 
         return jsonify(result)
@@ -1160,8 +1344,21 @@ def webhook_zapi():
 
         logger.info(f"Mensagem Z-API de {phone}: {message[:100]}...")
 
-        # Salvar mensagem do usuário
+        # Salvar mensagem do usuário no portal mesmo com atendimento humano.
         save_message_mongo(phone, "user", message)
+
+        # Assumido pelo portal: nenhuma resposta automatica (nem fora do horario).
+        # O retorno 200 confirma recebimento do webhook sem acionar o BotHandler.
+        if get_attendance_mode(phone) == 'human':
+            logger.info('Webhook recebido em modo HUMANO, bot ignorado: %s', phone)
+            return jsonify({
+                'status': 'human_mode',
+                'state': 'atendente_ativo',
+                'should_reply': False
+            }), 200
+
+        if conversation_flow.get_conversation_state(phone) == ConversationState.ATENDENTE_ATIVO:
+            conversation_flow.reset_conversation(phone)
 
         # Verificar se o bot está dentro do horário de atuação
         bot_active, schedule_info = is_bot_active_now()
@@ -1188,7 +1385,7 @@ def webhook_zapi():
             )
 
             if should_send_auto_message:
-                send_whatsapp_message(phone, inactive_message)
+                send_whatsapp_message(phone, inactive_message, automated=True)
                 save_message_mongo(phone, "bot", inactive_message)
 
             return jsonify({
@@ -1200,9 +1397,22 @@ def webhook_zapi():
 
         result = bot_handler.process_message(phone, message)
 
+        if (
+            isinstance(result, dict)
+            and result.get("state") == "aguardando_atendente"
+        ):
+            save_conversation_to_db(
+                phone=phone,
+                message=message,
+                response=result.get("response", ""),
+                message_type="bot",
+                needs_human=True
+            )
+
         logger.info(f"result zapi: {result}")
 
-        if isinstance(result, dict) and "response" in result:
+        if (isinstance(result, dict) and "response" in result
+                and get_attendance_mode(phone) != 'human'):
             save_message_mongo(phone, "bot", result["response"])
 
         return jsonify(result), 200

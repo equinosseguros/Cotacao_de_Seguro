@@ -1,121 +1,163 @@
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'wouter'
 import Layout from '../components/Layout'
-import { Search, RefreshCw, MessageSquare, Clock, ChevronRight } from 'lucide-react'
+import { Search, RefreshCw, MessageSquare, Clock, ChevronRight, X } from 'lucide-react'
+
+type Filter = 'all' | 'bot' | 'human' | 'waiting' | 'completed' | 'today'
 
 interface Conversation {
   phone: string
   phone_display: string
+  name?: string
   last_message: string
   last_timestamp: string | null
   message_count: number
   needs_human: boolean
+  has_bot_response?: boolean
   has_human_response: boolean
+  quotation_completed?: boolean
+  has_message_today?: boolean
+  status?: string
+  attendance_mode?: 'bot' | 'human'
 }
 
-function timeAgo(iso: string | null): string {
-  if (!iso) return ''
-  const diff = Date.now() - new Date(iso).getTime()
-  const mins = Math.floor(diff / 60000)
-  if (mins < 1) return 'agora'
-  if (mins < 60) return `${mins}min`
-  const hrs = Math.floor(mins / 60)
-  if (hrs < 24) return `${hrs}h`
-  return `${Math.floor(hrs / 24)}d`
+const filters: { id: Filter; label: string }[] = [
+  { id: 'all', label: 'Todas' },
+  { id: 'bot', label: 'Bot' },
+  { id: 'human', label: 'Atendimento humano' },
+  { id: 'waiting', label: 'Aguardando' },
+  { id: 'completed', label: 'Cotações concluídas' },
+  { id: 'today', label: 'Hoje' },
+]
+
+function initialFilter(): Filter {
+  const value = new URLSearchParams(window.location.search).get('filter') || 'all'
+  return filters.some((f) => f.id === value) ? value as Filter : 'all'
+}
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return 'Sem data'
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return 'Sem data'
+  return d.toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit',
+    year: 'numeric', hour: '2-digit', minute: '2-digit',
+  })
 }
 
 export default function Conversations() {
   const [list, setList] = useState<Conversation[]>([])
   const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState<Filter>(initialFilter)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  const load = useCallback(() => {
-    setLoading(true)
-    fetch('/api/conversations', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((d: Conversation[]) => setList(d))
-      .catch(() => {})
-      .finally(() => setLoading(false))
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch('/api/conversations', { credentials: 'include' })
+      if (!r.ok) throw new Error(`Erro HTTP ${r.status}`)
+      const data = await r.json()
+      setList(Array.isArray(data) ? data : [])
+      setError('')
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Não foi possível carregar conversas')
+    } finally {
+      setLoading(false)
+    }
   }, [])
 
   useEffect(() => {
     load()
-    const t = setInterval(load, 15000)
-    return () => clearInterval(t)
+    const interval = setInterval(load, 15000)
+    return () => clearInterval(interval)
   }, [load])
 
-  const filtered = list.filter(
-    (c) =>
-      c.phone.includes(search) ||
-      c.phone_display.toLowerCase().includes(search.toLowerCase()) ||
-      (c.last_message || '').toLowerCase().includes(search.toLowerCase()),
-  )
+  const selected = useMemo(() => list.filter((c) => {
+    if (filter === 'bot') return !!c.has_bot_response
+    if (filter === 'human') return !!c.has_human_response
+    if (filter === 'waiting') return !!c.needs_human
+    if (filter === 'completed') return !!c.quotation_completed
+    if (filter === 'today') return !!c.has_message_today
+    return true
+  }), [list, filter])
+
+  const filtered = useMemo(() => selected.filter((c) => {
+    const needle = search.toLocaleLowerCase('pt-BR').trim()
+    return !needle || [c.phone, c.phone_display, c.name || '', c.last_message || '']
+      .some((v) => v.toLocaleLowerCase('pt-BR').includes(needle))
+  }), [selected, search])
+
+  function changeFilter(next: Filter) {
+    setFilter(next)
+    const url = new URL(window.location.href)
+    url.searchParams.set('filter', next)
+    window.history.replaceState({}, '', url.pathname + url.search)
+  }
 
   return (
-    <Layout title="Conversas" subtitle="Todas as conversas via WhatsApp">
-      <div className="flex items-center justify-between mb-6">
-        <div className="relative flex-1 max-w-md">
-          <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por telefone ou mensagem..."
-            className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none"
-          />
+    <Layout title="Conversas" subtitle="Central de atendimento WhatsApp • atualização a cada 15 segundos">
+      <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex flex-col lg:flex-row gap-3 lg:items-center justify-between">
+          <div className="relative flex-1 max-w-xl">
+            <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar contato, telefone ou mensagem..."
+              className="w-full pl-10 pr-10 py-3 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 outline-none"
+            />
+            {search && <button type="button" onClick={() => setSearch('')} aria-label="Limpar busca" className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"><X size={18} /></button>}
+          </div>
+          <button type="button" onClick={() => { setLoading(true); load() }} className="flex items-center gap-2 px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm hover:bg-slate-100">
+            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} /> Atualizar
+          </button>
         </div>
-        <button
-          onClick={() => { setLoading(true); load() }}
-          className="flex items-center gap-2 px-4 py-2.5 text-sm bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-all text-slate-600 ml-4"
-        >
-          <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
-          Atualizar
-        </button>
-      </div>
-
-      {loading && list.length === 0 ? (
-        <div className="flex items-center justify-center py-20">
-          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary-600" />
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="text-center py-20 text-slate-500">
-          <MessageSquare size={48} className="mx-auto mb-4 opacity-30" />
-          <p>Nenhuma conversa encontrada</p>
-        </div>
-      ) : (
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 divide-y divide-slate-100">
-          {filtered.map((c) => (
-            <Link key={c.phone} href={`/conversations/${encodeURIComponent(c.phone)}`}>
-              <div className="flex items-center gap-4 px-6 py-4 hover:bg-slate-50 cursor-pointer transition-all">
-                <div className="w-10 h-10 bg-green-100 text-green-700 rounded-full flex items-center justify-center font-bold text-sm flex-shrink-0">
-                  {c.phone_display.slice(-2)}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="font-medium text-slate-900">{c.phone_display}</p>
-                    {c.needs_human && (
-                      <span className="px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full text-xs font-medium">
-                        Humano
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-sm text-slate-500 truncate">{c.last_message}</p>
-                </div>
-                <div className="flex items-center gap-3 flex-shrink-0">
-                  <div className="text-right">
-                    <p className="text-xs text-slate-400 flex items-center gap-1">
-                      <Clock size={12} />
-                      {timeAgo(c.last_timestamp)}
-                    </p>
-                    <p className="text-xs text-slate-400">{c.message_count} msgs</p>
-                  </div>
-                  <ChevronRight size={16} className="text-slate-300" />
-                </div>
-              </div>
-            </Link>
+        <div className="flex flex-wrap gap-2 p-4 border-b border-slate-100" aria-label="Filtrar conversas">
+          {filters.map((f) => (
+            <button key={f.id} type="button" onClick={() => changeFilter(f.id)}
+              className={`px-3 py-2 rounded-full text-xs font-medium border transition-colors ${filter === f.id ? 'bg-primary-600 border-primary-600 text-white' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+              {f.label}
+            </button>
           ))}
         </div>
-      )}
+        <div className="px-4 py-3 bg-slate-50 text-xs text-slate-600">{filtered.length} conversa(s) encontrada(s)</div>
+        {error && <p className="p-4 text-red-700 bg-red-50 text-sm">{error}</p>}
+        {loading && list.length === 0 ? (
+          <div className="py-16 text-center text-slate-500">Carregando conversas...</div>
+        ) : filtered.length === 0 ? (
+          <div className="py-16 text-center text-slate-500"><MessageSquare className="mx-auto mb-2 opacity-40" size={36} /> Nenhuma conversa encontrada</div>
+        ) : (
+          <div className="divide-y divide-slate-100 max-h-[70vh] overflow-y-auto">
+            {filtered.map((c) => (
+              <Link key={c.phone} href={`/conversations/${encodeURIComponent(c.phone)}`}>
+                <div className="flex items-center gap-4 p-4 hover:bg-slate-50 cursor-pointer transition-all">
+                  <div className="w-12 h-12 rounded-full bg-green-100 text-green-700 font-semibold flex items-center justify-center flex-shrink-0">
+                    {(c.name || c.phone_display).slice(0, 2).toLocaleUpperCase('pt-BR')}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-slate-900">{c.name || c.phone_display}</span>
+                      {c.name && <span className="text-xs text-slate-400">{c.phone_display}</span>}
+                      {c.attendance_mode === 'human' && <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded-full text-xs font-semibold">Humano ativo · Bot pausado</span>}
+                      {c.needs_human && c.attendance_mode !== 'human' && <span className="px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full text-xs">Aguardando humano</span>}
+                      {!c.needs_human && c.has_human_response && <span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full text-xs">Atendido</span>}
+                      {c.quotation_completed && <span className="px-2 py-0.5 bg-green-50 text-green-700 rounded-full text-xs">Cotação concluída</span>}
+                    </div>
+                    <p className="text-sm text-slate-500 truncate mt-1">{c.last_message || 'Sem mensagens'}</p>
+                  </div>
+                  <div className="text-right text-xs text-slate-400 flex-shrink-0">
+                    <p className="flex items-center justify-end gap-1"><Clock size={12} /> {fmtDate(c.last_timestamp)}</p>
+                    <p className="mt-2">{c.message_count} mensagens</p>
+                  </div>
+                  <ChevronRight size={17} className="text-slate-300 flex-shrink-0" />
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+      <p className="mt-3 text-xs text-slate-500">Uma conversa pode contar como atendida pelo bot e pelo humano. Os indicadores não são parcelas exclusivas do total.</p>
     </Layout>
   )
 }
