@@ -5,6 +5,7 @@ Gerencia estados, transições e templates de mensagens
 Baseado no novo roteiro de atendimento Equinos Seguros
 """
 import os
+import re
 import json
 import logging
 from enum import Enum
@@ -46,6 +47,7 @@ Digite o número da opção desejada:
 *1* - Cotação de seguro para cavalo
 *2* - Como funciona o seguro para equinos
 *3* - Qual valor do seguro
+*4* - Falar com um atendente
 
 _Para falar com nossa equipe (segunda a sexta, das 9h às 18h), digite atendente._""",
 
@@ -105,7 +107,8 @@ Digite:
 *2* - Não, preciso corrigir algo
 *0* - Voltar ao menu principal
 
-_Se precisar corrigir, basta me dizer qual informação está errada._""",
+_Se precisar corrigir, basta me dizer qual informação está errada._
+_Digite *atendente* se preferir falar com nossa equipe._""",
 
         ConversationState.COTACAO_PROCESSANDO: """*Processando sua cotação...*
 
@@ -143,7 +146,7 @@ Digite o número da opção desejada:
 
 Entendi que você gostaria de falar com um de nossos especialistas.
 
-Um atendente irá assumir esta conversa em breve.
+Um atendente irá assumir esta conversa em breve. A partir de agora o assistente virtual fica pausado e quem responde é a nossa equipe.
 
 *Por favor, aguarde um momento.*
 
@@ -570,13 +573,22 @@ class ConversationFlow:
         self.set_conversation_state(phone, ConversationState.FAQ_RESPOSTA)
         return ConversationState.FAQ_RESPOSTA, resposta
 
+    # Pedir atendente pausa o bot de verdade (modo humano no MongoDB),
+    # por isso a busca usa palavra inteira e evita termos genericos
+    # como "pessoa" sozinho (ex.: "pessoa fisica").
+    HANDOFF_KEYWORDS = [
+        'atendente', 'atendimento humano', 'humano', 'operador', 'agente',
+        'falar com alguem', 'falar com alguém', 'falar com uma pessoa',
+        'falar com pessoa', 'falar com a equipe', 'falar com o corretor',
+        'falar com corretor', 'ajuda humana', 'transferir'
+    ]
+
     def _is_handoff_request(self, message: str) -> bool:
-        keywords = [
-            'atendente', 'humano', 'pessoa', 'agente', 'operador',
-            'falar com alguem', 'falar com alguém', 'falar com uma pessoa',
-            'suporte', 'ajuda humana', 'transferir', 'quero falar', 'preciso falar'
-        ]
-        return any(keyword in message for keyword in keywords)
+        message = (message or "").lower()
+        return any(
+            re.search(r'\b' + re.escape(keyword) + r'\b', message)
+            for keyword in self.HANDOFF_KEYWORDS
+        )
 
     def _process_initial(self, phone: str, message: str) -> Tuple[ConversationState, str]:
         self.set_conversation_state(phone, ConversationState.MENU_PRINCIPAL)
@@ -707,6 +719,13 @@ class ConversationFlow:
                 faq_texto=faq_texto
             )
 
+        # Opção 4 - Atendimento humano (pausa o bot)
+        if message_lower in ['4', 'quatro']:
+            self.set_conversation_state(phone, ConversationState.AGUARDANDO_ATENDENTE)
+            return ConversationState.AGUARDANDO_ATENDENTE, MessageTemplate.get_template(
+                ConversationState.AGUARDANDO_ATENDENTE
+            )
+
         # Tentar encontrar FAQ por palavras-chave
         topic = find_topic_by_message(message_original)
         if topic:
@@ -720,7 +739,7 @@ class ConversationFlow:
         # Nenhuma opção reconhecida
         return ConversationState.MENU_PRINCIPAL, (
             MessageTemplate.get_template(ConversationState.INITIAL) +
-            "\n\n_Por favor, digite 1, 2 ou 3, ou escreva sua dúvida._"
+            "\n\n_Por favor, digite 1, 2, 3 ou 4, ou escreva sua dúvida._"
         )
 
     def _process_faq_resposta(self, phone: str, message_lower: str, message_original: str) -> Tuple[ConversationState, str]:

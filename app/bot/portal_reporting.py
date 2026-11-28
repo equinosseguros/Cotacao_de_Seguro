@@ -160,11 +160,12 @@ def build_portal_reporting(db):
 
     # Modo manual por telefone (persistente): nao confundir com historico
     # de mensagens. Quem assume o chat nao conta como 'respondeu' ate enviar.
-    for item in db.attendance_modes.find({}, {'mode': 1, 'updated_at': 1}):
+    for item in db.attendance_modes.find({}, {'mode': 1, 'updated_at': 1, 'source': 1}):
         c = get(item.get('_id'))
         if c is not None:
             c['attendance_mode'] = 'human' if item.get('mode') == 'human' else 'bot'
             c['_mode_updated_at'] = _utc_datetime(item.get('updated_at'))
+            c['_mode_source'] = item.get('source')
 
     out = []
     for c in chats.values():
@@ -176,7 +177,13 @@ def build_portal_reporting(db):
         c['needs_human'] = bool(pending and (not human or pending > human))
         # Assumido manualmente: nao e mais "aguardando".
         if c['attendance_mode'] == 'human':
-            c['needs_human'] = False
+            mode_at = c['_mode_updated_at']
+            # Pausado pelo proprio cliente no WhatsApp: continua "aguardando"
+            # ate algum agente responder depois do pedido.
+            c['needs_human'] = bool(
+                c.get('_mode_source') == 'whatsapp'
+                and (not human or (mode_at and human < mode_at))
+            )
         elif c['_mode_updated_at'] and pending and c['_mode_updated_at'] >= pending:
             # Ao devolver ao bot, eventos antigos de espera nao persistem.
             c['needs_human'] = False
@@ -187,7 +194,7 @@ def build_portal_reporting(db):
             'bot' if c['has_bot_response'] else
             'new'
         )
-        for k in ('_last_ts', '_last_pending', '_last_human', '_mode_updated_at'):
+        for k in ('_last_ts', '_last_pending', '_last_human', '_mode_updated_at', '_mode_source'):
             c.pop(k, None)
         out.append(c)
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import Layout from '../components/Layout'
-import { RefreshCcw, Save } from 'lucide-react'
+import { Plus, RefreshCcw, Save, Trash2 } from 'lucide-react'
 
 type Rules = Record<string, any>
 type Tab =
@@ -160,6 +160,30 @@ export default function SwissReRules() {
           }
         }
       }
+    })
+  }
+
+  function addIdade(codigo: string, regra: { descricao: string; minMeses: number; maxMeses: number }) {
+    setRules((prev) => {
+      if (!prev) return prev
+      return {
+        ...prev,
+        idadePorUtilizacao: {
+          ...prev.idadePorUtilizacao,
+          [codigo]: regra
+        }
+      }
+    })
+  }
+
+  function removeIdade(codigo: string) {
+    if (!window.confirm(`Remover a regra de idade do código "${codigo}"?`)) return
+
+    setRules((prev) => {
+      if (!prev) return prev
+      const newRules = structuredClone(prev)
+      delete newRules.idadePorUtilizacao?.[codigo]
+      return newRules
     })
   }
 
@@ -467,14 +491,46 @@ export default function SwissReRules() {
       return (
         <Section title="Idade por Utilização" description="Regras de idade mínima e máxima conforme a utilização informada.">
           <div className="space-y-4">
-            {Object.entries(rules.idadePorUtilizacao || {}).map(([codigo, regra]: any) => (
-              <div key={codigo} className="grid grid-cols-1 md:grid-cols-4 gap-4 border border-slate-200 rounded-lg p-4">
-                <Input label="Código" value={codigo} disabled />
-                <Input label="Descrição" value={regra.descricao || ''} editing={editing} onChange={(v) => updateIdade(codigo, 'descricao', v)} />
-                <Input label="Idade mínima meses" type="number" value={regra.minMeses ?? 4} editing={editing} onChange={(v) => updateIdade(codigo, 'minMeses', Number(v || 0))} />
-                <Input label="Idade máxima meses" type="number" value={regra.maxMeses ?? ''} editing={editing} onChange={(v) => updateIdade(codigo, 'maxMeses', Number(v || 0))} />
-              </div>
-            ))}
+            {editing && (
+              <NovaIdadeForm
+                existingCodes={Object.keys(rules.idadePorUtilizacao || {})}
+                onAdd={addIdade}
+              />
+            )}
+
+            {Object.entries(rules.idadePorUtilizacao || {})
+              .sort(([a], [b]) => (Number(a) || Infinity) - (Number(b) || Infinity) || a.localeCompare(b))
+              .map(([codigo, regra]: any) => {
+                // Entradas que nao sao objeto (ex.: "descricao", "maxMeses" soltos
+                // na raiz) sao lixo de edicoes antigas e nao valem como regra.
+                const invalida = !regra || typeof regra !== 'object'
+
+                if (invalida) {
+                  return (
+                    <div key={codigo} className="flex flex-col md:flex-row md:items-center justify-between gap-3 border border-red-200 bg-red-50 rounded-lg p-4">
+                      <div className="text-sm text-red-800">
+                        <span className="font-semibold">Item inválido:</span> chave <code className="px-1 bg-white rounded">{codigo}</code> = <code className="px-1 bg-white rounded">{String(regra)}</code>.
+                        {' '}Não é uma regra de utilização e pode ser removido.
+                      </div>
+                      {editing && <RemoveButton onClick={() => removeIdade(codigo)} />}
+                    </div>
+                  )
+                }
+
+                return (
+                  <div key={codigo} className={`grid grid-cols-1 gap-4 border border-slate-200 rounded-lg p-4 ${editing ? 'md:grid-cols-[repeat(4,minmax(0,1fr))_auto]' : 'md:grid-cols-4'}`}>
+                    <Input label="Código" value={codigo} disabled />
+                    <Input label="Descrição" value={regra.descricao || ''} editing={editing} onChange={(v) => updateIdade(codigo, 'descricao', v)} />
+                    <Input label="Idade mínima meses" type="number" value={regra.minMeses ?? 4} editing={editing} onChange={(v) => updateIdade(codigo, 'minMeses', Number(v || 0))} />
+                    <Input label="Idade máxima meses" type="number" value={regra.maxMeses ?? ''} editing={editing} onChange={(v) => updateIdade(codigo, 'maxMeses', Number(v || 0))} />
+                    {editing && (
+                      <div className="flex items-end">
+                        <RemoveButton onClick={() => removeIdade(codigo)} />
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
           </div>
         </Section>
       )
@@ -918,6 +974,92 @@ function SmallInput({
       onChange={(e) => onChange(e.target.value)}
       className="w-full px-2 py-1 border border-slate-300 rounded text-sm"
     />
+  )
+}
+
+function RemoveButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex items-center gap-1 px-3 py-2 rounded-lg bg-red-50 text-red-700 text-sm hover:bg-red-100 whitespace-nowrap"
+    >
+      <Trash2 size={14} />
+      Remover
+    </button>
+  )
+}
+
+type NovaIdadeFormProps = {
+  existingCodes: string[]
+  onAdd: (codigo: string, regra: { descricao: string; minMeses: number; maxMeses: number }) => void
+}
+
+function NovaIdadeForm({ existingCodes, onAdd }: NovaIdadeFormProps) {
+  const [codigo, setCodigo] = useState('')
+  const [descricao, setDescricao] = useState('')
+  const [minMeses, setMinMeses] = useState('4')
+  const [maxMeses, setMaxMeses] = useState('')
+  const [erro, setErro] = useState<string | null>(null)
+
+  function adicionar() {
+    const cod = codigo.trim()
+    const min = Number(minMeses)
+    const max = Number(maxMeses)
+
+    if (!/^\d+$/.test(cod)) return setErro('Informe o código numérico da utilização (ex.: 45).')
+    if (existingCodes.includes(cod)) return setErro(`O código ${cod} já existe. Edite a linha correspondente.`)
+    if (!descricao.trim()) return setErro('Informe a descrição.')
+    if (minMeses === '' || !Number.isFinite(min) || min < 0) return setErro('Idade mínima inválida.')
+    if (maxMeses === '' || !Number.isFinite(max) || max <= 0) return setErro('Informe a idade máxima em meses.')
+    if (min > max) return setErro('A idade mínima não pode ser maior que a máxima.')
+
+    onAdd(cod, { descricao: descricao.trim(), minMeses: min, maxMeses: max })
+    setCodigo('')
+    setDescricao('')
+    setMinMeses('4')
+    setMaxMeses('')
+    setErro(null)
+  }
+
+  const inputClass = 'w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none'
+
+  return (
+    <div className="border-2 border-dashed border-primary-200 bg-primary-50/40 rounded-lg p-4">
+      <h3 className="font-semibold text-slate-900 mb-3">Adicionar regra de idade</h3>
+      <div className="grid grid-cols-1 md:grid-cols-[repeat(4,minmax(0,1fr))_auto] gap-4">
+        <label className="block">
+          <span className="block text-sm font-medium text-slate-700 mb-1">Código</span>
+          <input value={codigo} onChange={(e) => setCodigo(e.target.value)} placeholder="Ex.: 45" className={inputClass} />
+        </label>
+        <label className="block">
+          <span className="block text-sm font-medium text-slate-700 mb-1">Descrição</span>
+          <input value={descricao} onChange={(e) => setDescricao(e.target.value)} placeholder="Ex.: Exposição" className={inputClass} />
+        </label>
+        <label className="block">
+          <span className="block text-sm font-medium text-slate-700 mb-1">Idade mínima meses</span>
+          <input type="number" min={0} value={minMeses} onChange={(e) => setMinMeses(e.target.value)} className={inputClass} />
+        </label>
+        <label className="block">
+          <span className="block text-sm font-medium text-slate-700 mb-1">Idade máxima meses</span>
+          <input type="number" min={1} value={maxMeses} onChange={(e) => setMaxMeses(e.target.value)} placeholder="Ex.: 216" className={inputClass} />
+        </label>
+        <div className="flex items-end">
+          <button
+            type="button"
+            onClick={adicionar}
+            className="flex items-center gap-1 px-4 py-2 rounded-lg bg-primary-600 text-white text-sm hover:bg-primary-700 whitespace-nowrap"
+          >
+            <Plus size={16} />
+            Adicionar
+          </button>
+        </div>
+      </div>
+      {erro && <p className="text-sm text-red-700 mt-2">{erro}</p>}
+      <p className="text-xs text-slate-500 mt-2">
+        O item entra na lista abaixo; clique em <strong>Salvar alterações</strong> para gravar no banco.
+      </p>
+    </div>
   )
 }
 

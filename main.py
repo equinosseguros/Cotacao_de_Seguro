@@ -101,6 +101,35 @@ def get_attendance_mode(phone):
     return 'human' if doc and doc.get('mode') == 'human' else 'bot'
 
 
+def ativar_modo_humano_por_whatsapp(phone, motivo='cliente_solicitou'):
+    """Pausa o bot quando o proprio cliente pede atendente pelo WhatsApp.
+
+    Usa a mesma colecao do botao "Assumir atendimento" do portal, entao o
+    bot deixa de responder ate um agente clicar em "Ativar bot".
+    """
+    try:
+        phone = _validar_telefone_atendimento(phone)
+        if not mongodb_connected or db is None:
+            logger.error('MongoDB indisponivel: nao foi possivel pausar o bot para %s', phone)
+            return False
+        db.attendance_modes.update_one(
+            {'_id': phone},
+            {'$set': {
+                'mode': 'human',
+                'updated_at': datetime.now(timezone.utc),
+                'updated_by': 'whatsapp_cliente',
+                'source': 'whatsapp',
+                'reason': motivo,
+            }},
+            upsert=True
+        )
+        logger.info('Bot pausado via WhatsApp para %s (motivo: %s)', phone, motivo)
+        return True
+    except Exception:
+        logger.exception('Falha ao ativar modo humano via WhatsApp para %s', phone)
+        return False
+
+
 class BotGuardedWhatsAppAdapter:
     """O bot so envia mensagem/documento se o modo ainda for BOT.
 
@@ -1254,6 +1283,15 @@ def webhook_ultramsg():
                 message_type="bot",
                 needs_human=True
             )
+            # Registra a mensagem de transferencia antes de pausar o bot,
+            # pois depois disso o historico automatico e bloqueado.
+            if result.get("response"):
+                save_message_mongo(phone, "bot", result["response"])
+            motivo = ("cotacao_requer_analise"
+                      if result.get("status") == "quotation_requires_agent"
+                      else "cliente_solicitou")
+            ativar_modo_humano_por_whatsapp(phone, motivo)
+            result["bot_paused"] = True
         logger.info(f"result: {result}")
 
         # Salvar resposta do bot
@@ -1408,6 +1446,15 @@ def webhook_zapi():
                 message_type="bot",
                 needs_human=True
             )
+            # Registra a mensagem de transferencia antes de pausar o bot,
+            # pois depois disso o historico automatico e bloqueado.
+            if result.get("response"):
+                save_message_mongo(phone, "bot", result["response"])
+            motivo = ("cotacao_requer_analise"
+                      if result.get("status") == "quotation_requires_agent"
+                      else "cliente_solicitou")
+            ativar_modo_humano_por_whatsapp(phone, motivo)
+            result["bot_paused"] = True
 
         logger.info(f"result zapi: {result}")
 
