@@ -1,23 +1,8 @@
-import os
+"""Temas do FAQ do bot (antes coleção faq_topics do MongoDB, agora cotacao.faq_topics)."""
 import re
 import unicodedata
-from datetime import datetime, timezone
-from dotenv import load_dotenv
-from pymongo import MongoClient
 
-load_dotenv()
-
-MONGO_URI = os.getenv("MONGO_URI")
-MONGO_DB = os.getenv("MONGO_DB") or os.getenv("DB_NAME") or "equinos_seguros"
-
-if not MONGO_URI:
-    raise Exception("MONGO_URI não configurado no .env")
-
-
-def get_collection():
-    client = MongoClient(MONGO_URI)
-    db = client[MONGO_DB]
-    return db["faq_topics"]
+from app.futuranext.store import current
 
 
 def normalizar_texto(texto: str) -> str:
@@ -36,18 +21,7 @@ def normalizar_texto(texto: str) -> str:
 
 
 def list_faq_topics(include_inactive: bool = False):
-    collection = get_collection()
-
-    filtro = {}
-    if not include_inactive:
-        filtro["ativo"] = True
-
-    topics = list(collection.find(filtro).sort("ordem", 1))
-
-    for topic in topics:
-        topic["_id"] = int(topic["_id"])
-
-    return topics
+    return current().faq_topics(include_inactive=include_inactive)
 
 
 def get_faq_topics_dict():
@@ -63,14 +37,9 @@ def get_faq_topics_dict():
     }
 
 def get_faq_topic_by_id(topic_id: int) -> dict | None:
-    collection = get_collection()
+    topic = current().faq_topic(int(topic_id))
 
-    topic = collection.find_one({
-        "_id": int(topic_id),
-        "ativo": True
-    })
-
-    if not topic:
+    if not topic or not topic.get("ativo"):
         return None
 
     return {
@@ -200,73 +169,28 @@ def find_topic_by_message(message: str) -> dict | None:
 
     return None
 
-def get_next_topic_id():
-    collection = get_collection()
-    last = collection.find_one(sort=[("_id", -1)])
-
-    if not last:
-        return 1
-
-    return int(last["_id"]) + 1
+def _topic_input(data: dict, topic_id: int | None = None) -> dict:
+    palavras = data.get("palavras_chave", [])
+    if not isinstance(palavras, list):
+        palavras = []
+    return {
+        "id": topic_id,
+        "titulo": str(data.get("titulo", "")).strip(),
+        "palavras_chave": [str(item).strip() for item in palavras if str(item).strip()][:200],
+        "resumo": str(data.get("resumo", "")).strip(),
+        "ativo": bool(data.get("ativo", True)),
+        "ordem": int(data.get("ordem") or topic_id or 0),
+    }
 
 
 def create_faq_topic(data: dict, user_email: str = None):
-    collection = get_collection()
-
-    topic_id = int(data.get("_id") or get_next_topic_id())
-
-    doc = {
-        "_id": topic_id,
-        "titulo": data.get("titulo", "").strip(),
-        "palavras_chave": data.get("palavras_chave", []),
-        "resumo": data.get("resumo", "").strip(),
-        "ativo": bool(data.get("ativo", True)),
-        "ordem": int(data.get("ordem") or topic_id),
-        "created_at": datetime.now(timezone.utc),
-        "updated_at": datetime.now(timezone.utc),
-        "updated_by": user_email
-    }
-
-    collection.insert_one(doc)
-
-    doc["_id"] = int(doc["_id"])
-    return doc
+    topic_id = int(data["_id"]) if data.get("_id") else None
+    return current().save_faq_topic(_topic_input(data, topic_id), user_email=user_email, create=True)
 
 
 def update_faq_topic(topic_id: int, data: dict, user_email: str = None):
-    collection = get_collection()
-
-    update_data = {
-        "titulo": data.get("titulo", "").strip(),
-        "palavras_chave": data.get("palavras_chave", []),
-        "resumo": data.get("resumo", "").strip(),
-        "ativo": bool(data.get("ativo", True)),
-        "ordem": int(data.get("ordem") or topic_id),
-        "updated_at": datetime.now(timezone.utc),
-        "updated_by": user_email
-    }
-
-    collection.update_one(
-        {"_id": int(topic_id)},
-        {"$set": update_data},
-        upsert=False
-    )
-
-    return collection.find_one({"_id": int(topic_id)})
+    return current().save_faq_topic(_topic_input(data, int(topic_id)), user_email=user_email, create=False)
 
 
 def deactivate_faq_topic(topic_id: int, user_email: str = None):
-    collection = get_collection()
-
-    collection.update_one(
-        {"_id": int(topic_id)},
-        {
-            "$set": {
-                "ativo": False,
-                "updated_at": datetime.now(timezone.utc),
-                "updated_by": user_email
-            }
-        }
-    )
-
-    return True
+    return current().deactivate_faq_topic(int(topic_id), user_email=user_email)

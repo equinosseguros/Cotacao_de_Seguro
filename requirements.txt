@@ -1,19 +1,13 @@
-# Dependências
-flask==3.0.0
-flask-cors==4.0.0
-gunicorn==21.2.0
+# Bot de Cotação de Seguros (Equinos) integrado à FuturaNext
+# Banco: PostgreSQL da FuturaNext (schema cotacao) | WhatsApp: API WhatsApp FuturaNext
+psycopg[binary]==3.3.9
+psycopg-pool==3.2.6
+httpx==0.28.1
 requests==2.31.0
 openai==1.93.0
 python-dotenv==1.0.0
-pymongo==4.13.2
-cloudinary==1.36.0
-python-dateutil==2.8.2
-gtts==2.4.0
-phonenumbers==8.13.26
-dnspython==2.4.2
-Werkzeug==3.0.0
-itsdangerous==2.1.2
-Jinja2==3.1.2
-MarkupSafe==2.1.3
-click==8.1.7
-blinker==1.6.3
+tzdata==2026.6
+# Cotação no modelo da corretora (template Word preenchido e convertido pelo Microsoft Word)
+pypdf==7.2.0
+lxml==5.4.0
+pywin32==310; sys_platform == "win32"

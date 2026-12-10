@@ -2,21 +2,21 @@
 """
 Teste manual de cotacao.
 
-Modo 1 - direto na SwissRe (sem WhatsApp, sem Flask):
+Modo 1 - direto na SwissRe (sem WhatsApp):
     python testar_cotacao.py direto
 
     Chama SwissReAutomation.generate_quotation_pdf com os dados abaixo.
     ATENCAO: gera uma cotacao REAL na SwissRe (usa CLIENT_ID/CLIENT_SECRET
-    e OPENAI_API_KEY do .env).
+    e OPENAI_API_KEY do .env) e grava o PDF no banco da FuturaNext.
 
 Modo 2 - simulando o WhatsApp (fluxo completo do bot):
-    1) Suba o servidor:            python main.py
-    2) Em outro terminal:          python testar_cotacao.py webhook 5511999999999
+    1) Deixe o bot rodando:        python main.py
+    2) Em outro terminal:          python testar_cotacao.py fila 5511999999999
 
-    Envia ao webhook local as mensagens que um cliente mandaria
-    ("1" -> dados -> "1" para confirmar). Use o SEU numero: o bot vai
-    responder de verdade nesse WhatsApp. Variaveis opcionais:
-      BOT_URL=http://localhost:5005   WEBHOOK=zapi|ultramsg
+    Coloca na fila da FuturaNext (cotacao.inbound_events), como o webhook
+    faria, as mensagens que um cliente mandaria ("1" -> dados -> "1" para
+    confirmar). Use o SEU numero: o bot vai responder de verdade nesse
+    WhatsApp e a conversa aparece no portal FuturaNext.
 """
 import os
 import sys
@@ -46,49 +46,45 @@ MENSAGEM_DADOS = (
 )
 
 
+def conectar():
+    from app.futuranext import config, store
+    from app.futuranext.database import Database
+
+    cfg = config.load()
+    database = Database(cfg.database_url, cfg.tenant_id, 1)
+    database.open()
+    return store.configure(database)
+
+
 def testar_direto():
-    from dotenv import load_dotenv
-    load_dotenv()
+    conectar()
     from app.bot.swissre_automation import SwissReAutomation
 
     resultado = SwissReAutomation.generate_quotation_pdf(dict(DADOS))
     print(json.dumps(resultado, ensure_ascii=False, indent=2, default=str))
 
 
-def testar_webhook(phone):
-    import requests
+def testar_fila(phone):
+    import uuid
 
-    base = os.getenv("BOT_URL", "http://localhost:5005").rstrip("/")
-    provider = os.getenv("WEBHOOK", os.getenv("WHATSAPP_PROVIDER", "zapi")).lower()
+    loja = conectar()
 
-    def enviar(texto):
-        if provider == "zapi":
-            url = f"{base}/webhook/zapi"
-            payload = {"phone": phone, "fromMe": False, "text": {"message": texto}}
-        else:
-            url = f"{base}/webhook/ultramsg"
-            payload = {"event_type": "message_received",
-                       "data": {"from": f"{phone}@c.us", "body": texto}}
-        print(f"\n>>> {texto!r}")
-        # A confirmacao roda a automacao SwissRe de forma sincrona: timeout longo.
-        r = requests.post(url, json=payload, timeout=600)
-        corpo = r.json()
-        print(f"<<< HTTP {r.status_code} | estado: {corpo.get('state')} | status: {corpo.get('status')}")
-        if corpo.get("response"):
-            print(corpo["response"])
-        return corpo
+    def enviar(texto, espera):
+        print(f">>> {texto!r}")
+        loja.enqueue_inbound(uuid.uuid4(), phone, texto, None)
+        time.sleep(espera)
 
-    enviar("1")               # menu -> cotacao
-    enviar(MENSAGEM_DADOS)    # deve chegar no RESUMO DOS DADOS
-    time.sleep(1)
-    enviar("1")               # confirma -> processa cotacao
+    enviar("1", 8)               # menu -> cotacao
+    enviar(MENSAGEM_DADOS, 20)   # deve chegar no RESUMO DOS DADOS
+    enviar("1", 0)               # confirma -> processa cotacao (acompanhe no log do bot)
+    print("Mensagens na fila. Acompanhe as respostas no WhatsApp e no portal.")
 
 
 if __name__ == "__main__":
     modo = sys.argv[1] if len(sys.argv) > 1 else "direto"
-    if modo == "webhook":
-        if len(sys.argv) < 3:
-            sys.exit("Uso: python testar_cotacao.py webhook 55DDDNUMERO")
-        testar_webhook(sys.argv[2])
+    if modo in ("fila", "webhook"):
+        if len(sys.argv) < 3 or not sys.argv[2].isdigit():
+            sys.exit("Uso: python testar_cotacao.py fila 55DDDNUMERO")
+        testar_fila(sys.argv[2])
     else:
         testar_direto()

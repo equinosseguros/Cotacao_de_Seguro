@@ -3,8 +3,8 @@
 """
 Compatibilidade para imports antigos.
 
-A fonte oficial do FAQ agora é o MongoDB,
-collection faq_topics, através do faq_repository.py.
+A fonte oficial do FAQ é o PostgreSQL da FuturaNext,
+tabela cotacao.faq_topics, através do faq_repository.py.
 """
 
 from app.bot.faq_repository import (

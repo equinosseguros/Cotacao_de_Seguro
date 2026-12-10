@@ -79,7 +79,7 @@ Para gerar uma cotação personalizada, preciso coletar algumas informações so
 *Endereço da Cocheira:*
 • UF (Estado onde o cavalo fica alojado)
 
-_Digite *0*, *menu*, *voltar* ou *cancelar* para voltar ao menu principal._
+_Digite *0*, *menu* ou *voltar* para voltar ao menu principal._
 """,
 
         ConversationState.COTACAO_COLETANDO: """*Obrigado pelas informações!*
@@ -92,7 +92,7 @@ _Digite *0*, *menu*, *voltar* ou *cancelar* para voltar ao menu principal._
 
 Por favor, envie as informações que ainda faltam.
 
-_Digite *0*, *menu*, *voltar* ou *cancelar* para voltar ao menu principal._
+_Digite *0*, *menu* ou *voltar* para voltar ao menu principal._
 _Digite *atendente* se precisar de ajuda humana._""",
 
         ConversationState.COTACAO_VALIDANDO: """*Perfeito! Coletei todas as informações necessárias.*
@@ -573,7 +573,7 @@ class ConversationFlow:
         self.set_conversation_state(phone, ConversationState.FAQ_RESPOSTA)
         return ConversationState.FAQ_RESPOSTA, resposta
 
-    # Pedir atendente pausa o bot de verdade (modo humano no MongoDB),
+    # Pedir atendente pausa o bot de verdade (modo humano no PostgreSQL),
     # por isso a busca usa palavra inteira e evita termos genericos
     # como "pessoa" sozinho (ex.: "pessoa fisica").
     HANDOFF_KEYWORDS = [
@@ -910,7 +910,7 @@ class ConversationFlow:
     # =========================================================================
 
     def _build_faq_response_by_id(self, topic_id: int) -> str:
-        """Constrói resposta FAQ por ID do tópico consultando o MongoDB."""
+        """Constrói resposta FAQ por ID do tópico consultando o PostgreSQL."""
         topic = get_faq_topic_by_id(topic_id)
 
         if topic:

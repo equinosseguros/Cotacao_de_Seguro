@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 from datetime import datetime, timedelta, date
 
-from app.bot.pdf_storage import salvar_pdf_mongo
+from app.bot.pdf_storage import salvar_pdf
 from app.bot.dados_estados import DADOS_ESTADOS
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ path_bot_download = os.path.join(path_bot, 'download')
 os.makedirs(path_bot_download, exist_ok=True)
 
 # Credenciais e endpoints técnicos.
-# Regras comerciais da cotação devem vir da collection swissre_rules no MongoDB.
+# Regras comerciais da cotação vêm de cotacao.settings (swissre_rules) no PostgreSQL da FuturaNext.
 CLIENT_ID = os.getenv("CLIENT_ID")
 CLIENT_SECRET = os.getenv("CLIENT_SECRET")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
@@ -53,7 +53,7 @@ class SwissReAutomation:
         headers,
         payload,
         tentativas=4,
-        timeout_segundos=60,
+        timeout_segundos=120,
         contexto=None
     ):
         tempos_espera = [10, 20, 40, 60]
@@ -1569,7 +1569,7 @@ class SwissReAutomation:
                 headers=headers,
                 payload=payload_doc,
                 tentativas=4,
-                timeout_segundos=60,
+                timeout_segundos=120,
                 contexto={
                     "contractNumber": contractNumber,
                     "issuanceId": issuanceId,
@@ -1614,8 +1614,8 @@ class SwissReAutomation:
 
                 logger.info(f"Documento salvo em: {path_file}")
 
-                pdf_id = salvar_pdf_mongo(path_file, contractNumber)
-                logger.info(f"PDF salvo no MongoDB com ID: {pdf_id}")
+                pdf_id = salvar_pdf(path_file, contractNumber)
+                logger.info(f"PDF salvo no PostgreSQL da FuturaNext: {pdf_id}")
 
                 return {
                     "success": True,

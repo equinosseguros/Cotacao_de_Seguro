@@ -1,11 +1,20 @@
-import uuid, httpx
+# -*- coding: utf-8 -*-
+"""Envia uma mensagem de teste pelo WhatsApp FuturaNext usando a chave e a conexão do .env.
 
-API = "https://api.futuranext.com.br/whatsapp"
-CHAVE = 'wp_X-BTwlRMxNUsEniJsOTqfItl81NXvUxMoEAMnDkzvuI'
-INSTANCIA = "585fc88e-6b66-4e20-b38e-ecc28e8f36d3"
+    python teste.py 55DDDNUMERO
+"""
+import sys
 
-resposta = httpx.post(f"{API}/api/v1/messages/send",
-    headers={"Authorization": f"Bearer {CHAVE}"},
-    json={"instance_id": INSTANCIA, "phone": "5519988118043",
-          "message": "Olá! Sua mensagem chegou.", "idempotency_key": str(uuid.uuid4())})
-print(resposta.status_code, resposta.json())
+from app.futuranext import config
+from app.futuranext.whatsapp import WhatsAppClient, WhatsAppError
+
+if len(sys.argv) < 2:
+    sys.exit('Uso: python teste.py 55DDDNUMERO')
+cfg = config.load()
+client = WhatsAppClient(cfg.whatsapp_api_url, cfg.whatsapp_api_key, cfg.whatsapp_instance_id)
+try:
+    print('Aceita pela fila:', client.send_text(sys.argv[1], 'Olá! Mensagem de teste do bot da Equinos.'))
+except WhatsAppError as error:
+    print('Falhou:', error.code)
+finally:
+    client.close()
