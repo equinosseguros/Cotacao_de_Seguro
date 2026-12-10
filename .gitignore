@@ -1,21 +1,55 @@
-# Byte-compiled / optimized / DLL files
+
+# ============================================================
+# EQUINOS SEGUROS - GITIGNORE
+# Python + Flask + Selenium + React + MongoDB + Z-API
+# ============================================================
+
+# ------------------------------------------------------------
+# 1. PYTHON - CACHE E ARQUIVOS COMPILADOS
+# ------------------------------------------------------------
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
+*.pyo
+*.pyd
 *.so
 
-# Distribution / packaging
+# ------------------------------------------------------------
+# 2. AMBIENTES VIRTUAIS
+# ------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+__pypackages__/
+.python-version
+
+# ------------------------------------------------------------
+# 3. CREDENCIAIS E CONFIGURACOES SENSIVEIS
+# ------------------------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.sample
+
+*.pem
+*.p12
+*.pfx
+*.key
+
+# ------------------------------------------------------------
+# 4. BUILD E DISTRIBUICAO PYTHON
+# ------------------------------------------------------------
 .Python
-build/
+/build/
+/dist/
 develop-eggs/
-dist/
-downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -31,127 +65,137 @@ MANIFEST
 *.manifest
 *.spec
 
-# Installer logs
+# ------------------------------------------------------------
+# 5. LOGS E ARQUIVOS TEMPORARIOS
+# ------------------------------------------------------------
+*.log
 pip-log.txt
 pip-delete-this-directory.txt
 
-# Unit test / coverage reports
+temp/
+tmp/
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+
+.cache/
+.pytest_cache/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+
+# ------------------------------------------------------------
+# 6. TESTES E COBERTURA
+# ------------------------------------------------------------
 htmlcov/
 .tox/
 .nox/
 .coverage
 .coverage.*
-.cache
 nosetests.xml
 coverage.xml
 *.cover
 *.py,cover
 .hypothesis/
-.pytest_cache/
 
-# Translations
-*.mo
-*.pot
-
-# Django stuff:
-*.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
-
-# Flask stuff:
+# ------------------------------------------------------------
+# 7. FLASK E BANCO LOCAL
+# ------------------------------------------------------------
 instance/
 .webassets-cache
+db.sqlite3
+db.sqlite3-journal
+local_settings.py
 
-# Scrapy stuff:
-.scrapy
+# ------------------------------------------------------------
+# 8. SELENIUM / NAVEGADORES / DRIVERS
+# ------------------------------------------------------------
+chromedriver
+chromedriver.exe
+geckodriver
+geckodriver.exe
 
-# Sphinx documentation
+*.exe
+
+# Navegadores portateis locais
+/chrome/
+/chromium/
+/chrome-win64/
+/chrome-headless-shell-win64/
+
+# Cache local do Selenium
+/.wdm/
+/.selenium/
+/cache/selenium/
+
+# ------------------------------------------------------------
+# 9. REACT / NODE / PNPM
+# ------------------------------------------------------------
+/web/client/node_modules/
+/web/client/.vite/
+/web/client/.cache/
+/web/client/coverage/
+
+# Build compilado do frontend
+# Requer pnpm build no ambiente de destino
+/web/client/dist/
+
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ------------------------------------------------------------
+# 10. ARQUIVOS GERADOS PELO BOT EQUINOS
+# ------------------------------------------------------------
+# PDFs de cotacoes gerados automaticamente
+/app/bot/download/
+
+# Audios gerados ou armazenados localmente
+/static_bot_audio/*.mp3
+/static_bot_audio/*.wav
+
+# Documentos e imagens temporarias
+/static_files/*.pdf
+/static_files/*.jpg
+/static_files/*.jpeg
+/static_files/*.png
+
+# ------------------------------------------------------------
+# 11. EDITORES E SISTEMA OPERACIONAL
+# ------------------------------------------------------------
+.vscode/
+.idea/
+
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ------------------------------------------------------------
+# 12. OUTRAS FERRAMENTAS PYTHON
+# ------------------------------------------------------------
+.scrapy/
 docs/_build/
-
-# PyBuilder
 target/
 
-# Jupyter Notebook
-.ipynb_checkpoints
-
-# IPython
+.ipynb_checkpoints/
+.ipython/
 profile_default/
 ipython_config.py
 
-# pyenv
-.python-version
-
-# pipenv
-Pipfile.lock
-
-# PEP 582
-__pypackages__/
-
-# Celery stuff
-celerybeat-schedule
-celerybeat.pid
-
-# SageMath parsed files
-*.sage.py
-
-# Environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# Spyder project settings
-.spyderproject
-.spyproject
-
-# Rope project settings
-.ropeproject
-
-# mkdocs documentation
 /site
 
-# mypy
-.mypy_cache/
-.dmypy.json
-dmypy.json
-
-# Pyre type checker
-.pyre/
-
-# Arquivos específicos do projeto
-static_bot_audio/*.mp3
-static_bot_audio/*.wav
-static_files/*.pdf
-static_files/*.jpg
-static_files/*.png
-*.log
-
-# Arquivos de configuração local
-.env.local
-.env.development
-.env.production
-
-# Arquivos temporários
-temp/
-tmp/
-*.tmp
-
-# Arquivos do sistema
-.DS_Store
-Thumbs.db
-
-# IDEs
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Selenium
-chromedriver
-geckodriver
-*.exe
-
+# ------------------------------------------------------------
+# IMPORTANTE: NAO IGNORAR CODIGO-FONTE
+# ------------------------------------------------------------
+# app/integrations/
+# app/bot/
+# app/futuranext/
+# web/client/src/
+# web/client/src/lib/
+# main.py
+# requirements.txt
+# pnpm-lock.yaml
